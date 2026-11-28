@@ -266,12 +266,6 @@ const STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL,
     UNIQUE (provider_profile_id, client_wallet_address, date)
   )`,
-  `CREATE TABLE IF NOT EXISTS escrow_contract_deployments (
-    booking_id TEXT NOT NULL REFERENCES bookings(id),
-    contract_id TEXT NOT NULL,
-    deployed_at INTEGER NOT NULL,
-    PRIMARY KEY (booking_id, contract_id)
-  )`,
   `CREATE TABLE IF NOT EXISTS escrow_events (
     id TEXT PRIMARY KEY,
     booking_id TEXT NOT NULL REFERENCES bookings(id),
@@ -522,6 +516,37 @@ export function runMigrations(sqlite: Database): void {
   // Story 5.8: admin can hide categories from discovery and new applications.
   if (!hasColumn(sqlite, "categories", "visible")) {
     sqlite.exec(`ALTER TABLE categories ADD COLUMN visible INTEGER NOT NULL DEFAULT 1`);
+  }
+  // Issues #146-#148: the shop's intake questions and each booking's own
+  // copy of them with the client's answers.
+  if (!hasColumn(sqlite, "provider_profiles", "intake_questions")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN intake_questions TEXT NOT NULL DEFAULT '[]'`);
+  }
+  if (!hasColumn(sqlite, "bookings", "intake_answers")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN intake_answers TEXT NOT NULL DEFAULT '[]'`);
+  }
+  // Issue #149: a recorded in-person balance and its one correction.
+  if (!hasColumn(sqlite, "bookings", "in_person_balance_amount")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN in_person_balance_amount TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "in_person_balance_previous_amount")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN in_person_balance_previous_amount TEXT`);
+  }
+  if (!hasColumn(sqlite, "bookings", "in_person_balance_corrected_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN in_person_balance_corrected_at INTEGER`);
+  }
+  // Story 3.8: the client's private note on a booking.
+  if (!hasColumn(sqlite, "bookings", "note")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
+  }
+  // Issue #2: once-only markers for the two trust counters. A database
+  // created before this story has existing bookings, so both are nullable
+  // and stay null until their own event is first observed.
+  if (!hasColumn(sqlite, "bookings", "verified_session_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN verified_session_counted_at INTEGER`);
+  }
+  if (!hasColumn(sqlite, "bookings", "provider_cancellation_counted_at")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_cancellation_counted_at INTEGER`);
   }
   // Appointment buffer: minutes kept free after a locked booking before
   // another slot is offered. Default 0 keeps adjacent slots (existing rows).
