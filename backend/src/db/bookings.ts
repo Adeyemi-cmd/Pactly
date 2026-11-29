@@ -1158,6 +1158,13 @@ export async function markProviderReminderShown(db: Db, bookingId: string, shown
   await db.update(bookings).set({ providerReminderShownAt: shownAt }).where(eq(bookings.id, bookingId));
 }
 
+/** Issue #152: sets (or clears) the client's own silence of the reminder on
+ * one booking. The shop's own reminder is a separate flag and is never
+ * touched here. */
+export async function setClientReminderSilenced(db: Db, bookingId: string, silenced: boolean): Promise<void> {
+  await db.update(bookings).set({ clientReminderSilenced: silenced }).where(eq(bookings.id, bookingId));
+}
+
 // ---------------------------------------------------------------------------
 // Issue #2: the two trust counters. Both are synchronous and meant to be
 // called inside the same `db.transaction()` as the state write that causes

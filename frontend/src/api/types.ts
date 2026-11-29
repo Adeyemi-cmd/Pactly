@@ -60,6 +60,8 @@ export interface ProviderProfile {
   cancellationWindowHours: number;
   maxBookingDaysAhead: number | null;
   bufferMinutes: number;
+  /** Issue #151: reminder timing for provider */
+  reminderTiming?: "day-before" | "same-morning";
   verifiedSessionCount: number;
   /** Issue #2: shown beside the verified-session line; zero is shown. */
   providerCancellationCount: number;
@@ -279,6 +281,10 @@ export interface BookingView {
    * shop and the client on the booking detail page, never on the public
    * profile or discovery). */
   note: string | null;
+  /** Issue #153: true when no further reminders will be sent (cancelled/refunded) */
+  noFurtherReminder?: boolean;
+  /** Issue #152: true when client silenced reminders on this booking */
+  clientReminderSilenced?: boolean;
   /** Issue #77: the shop's late note on this booking (up to 140 chars).
    * Visible to the booking's client and provider, never on the public
    * profile or discovery. */
@@ -337,6 +343,10 @@ export interface BookingListItemBase {
   /** UTC epoch seconds -- when the provider marked the client as arrived,
    * `null` until marked. */
   arrivedAt: number | null;
+  /** Issue #153: true when no further reminders will be sent (cancelled/refunded) */
+  noFurtherReminder?: boolean;
+  /** Issue #152: true when client silenced reminders on this booking */
+  clientReminderSilenced?: boolean;
   /** Issue #158: the address stored for this booking's shop (the escrow's
    * receiver), `null` only when the shop's profile is gone. */
   receivingAddress: string | null;

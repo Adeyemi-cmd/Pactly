@@ -567,4 +567,12 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "note")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);
   }
+  // Issue #151: shop choice of reminder timing.
+  if (!hasColumn(sqlite, "provider_profiles", "reminder_timing")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN reminder_timing TEXT NOT NULL DEFAULT 'day-before'`);
+  }
+  // Issue #152: a client's own silence of the reminder on one booking.
+  if (!hasColumn(sqlite, "bookings", "client_reminder_silenced")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN client_reminder_silenced INTEGER NOT NULL DEFAULT 0`);
+  }
 }
