@@ -58,7 +58,6 @@ import { getSlotById } from "./db/availabilitySlots.js";
 import { listAdminDecisionAudit } from "./db/adminDecisionAudit.js";
 import { getCategoryById, getCategoryBySlug, insertCategory, updateCategoryVisibility } from "./db/categories.js";
 import { RateUnavailableError, getTryRate } from "./services/rate.js";
-import { UsdcTrustlineMissingError } from "./anchor/errors.js";
 import type { Db } from "./db/client.js";
 import {
   InvalidAvailabilitySlotsError,
@@ -73,13 +72,14 @@ import {
   getOwnProviderProfile,
   getPublicProviderProfile,
   setProviderBookingsPaused,
+  suspendProviderProfile,
+  unsuspendProviderProfile,
   listCategoriesWithProviderCounts,
   listDiscoverProviders,
+  listVerifiedSessionBookings,
   suggestDiscoverQueries,
   suggestProvidersForEmptySearch,
   setProviderBreaks,
-  suspendProviderProfile,
-  unsuspendProviderProfile,
   updateProviderAvailability,
   updateProviderRules,
   updateProviderTimezone,
@@ -139,6 +139,7 @@ import {
   resolveSubmitRole,
   submitBalancePayment,
   submitSignedTransaction,
+  getProviderDepositWeekTotals,
   type BuildBalancePaymentDeps,
 } from "./services/booking.js";
 import { getProviderTrustlineStatus } from "./services/providerTrustline.js";
@@ -183,6 +184,7 @@ import {
   AnchorUnavailableError,
   QuoteMismatchError,
   QuoteStaleError,
+  UsdcTrustlineMissingError,
 } from "./anchor/errors.js";
 import { fetchIndicativePrice, type Sep38FetchLike } from "./anchor/sep38.js";
 import type { AnchorFetchLike } from "./anchor/http.js";
@@ -945,6 +947,32 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       }
       if (error instanceof InvalidProviderRulesError) {
         return c.json({ code: "INVALID_RULES", message: error.message, details: error.details }, 400);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #164: the released bookings behind the shop's verified-session
+   * count. Only the caller's own profile is ever read. */
+  app.get("/me/provider/verified-sessions", requirePactlyAuth, async (c) => {
+    try {
+      return c.json(await listVerifiedSessionBookings(db, c.get("walletAddress")));
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #163: the shop's last seven days, with returned and released
+   * deposits as two separate totals. */
+  app.get("/me/provider/deposit-week-totals", requirePactlyAuth, async (c) => {
+    try {
+      return c.json(await getProviderDepositWeekTotals(db, c.get("walletAddress")));
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
       }
       throw error;
     }
