@@ -99,6 +99,7 @@ const STATEMENTS: readonly string[] = [
     escrow_deploy_tx_hash TEXT,
     escrow_fund_tx_hash TEXT,
     deploy_submitted_at INTEGER,
+    anchor_quote_id TEXT,
     note TEXT,
     verified_session_counted_at INTEGER,
     provider_cancellation_counted_at INTEGER,
@@ -365,6 +366,19 @@ export function runMigrations(sqlite: Database): void {
   if (!hasColumn(sqlite, "bookings", "escrow_deploy_tx_hash")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_deploy_tx_hash TEXT`);
   }
+  // Issue #7: the SEP-38 quote id persisted at lock time so the booking
+  // retains its reference even if the quote later ages out or the deposit
+  // fails. Nullable since pre-existing bookings have no quote id.
+  if (!hasColumn(sqlite, "bookings", "anchor_quote_id")) {
+    sqlite.exec(`ALTER TABLE bookings ADD COLUMN anchor_quote_id TEXT`);
+  }
+  // Issue #128: notice text + end date on provider profile
+  if (!hasColumn(sqlite, "provider_profiles", "notice_text")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN notice_text TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!hasColumn(sqlite, "provider_profiles", "notice_end_date")) {
+    sqlite.exec(`ALTER TABLE provider_profiles ADD COLUMN notice_end_date INTEGER`);
+  }
   if (!hasColumn(sqlite, "bookings", "escrow_fund_tx_hash")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN escrow_fund_tx_hash TEXT`);
   }
@@ -557,12 +571,6 @@ export function runMigrations(sqlite: Database): void {
   // the applicant.
   if (!hasColumn(sqlite, "provider_applications", "admin_note")) {
     sqlite.exec(`ALTER TABLE provider_applications ADD COLUMN admin_note TEXT`);
-  }
-  if (!hasColumn(sqlite, "bookings", "verified_session_counted_at")) {
-    sqlite.exec(`ALTER TABLE bookings ADD COLUMN verified_session_counted_at INTEGER`);
-  }
-  if (!hasColumn(sqlite, "bookings", "provider_cancellation_counted_at")) {
-    sqlite.exec(`ALTER TABLE bookings ADD COLUMN provider_cancellation_counted_at INTEGER`);
   }
   if (!hasColumn(sqlite, "bookings", "note")) {
     sqlite.exec(`ALTER TABLE bookings ADD COLUMN note TEXT`);

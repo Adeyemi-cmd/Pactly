@@ -255,6 +255,14 @@ async function categoryForRow(db: Db, row: ProviderApplicationRow): Promise<Cate
  * application or an already-listed wallet, then records the application
  * and creates (or, after a rejection, rewrites) the unapproved profile. */
 export async function applyAsProvider(db: Db, walletAddress: string, input: ProviderApplicationInput): Promise<ProviderApplicationView> {
+  // Issue #125: refuse a wallet that isn't a Stellar G... address -- a
+  // custodial passkey-kit wallet (C...) or anything else is never a wallet
+  // this backend can hold a profile or an escrow deposit for.
+  if (!walletAddress.trim().startsWith("G")) {
+    throw new InvalidProviderApplicationError({
+      walletAddress: `Wallet address must start with G (got: ${walletAddress}).`,
+    });
+  }
   const details = validateProviderApplication(input);
   if (Object.keys(details).length === 0) {
     const category = await getCategoryById(db, input.categoryId);

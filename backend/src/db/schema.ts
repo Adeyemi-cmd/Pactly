@@ -127,6 +127,18 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * shop as not taking bookings and `holdSlot` refuses a new hold; existing
    * bookings, locks, releases and disputes are untouched. */
   bookingsPaused: integer("bookings_paused", { mode: "boolean" }).notNull().default(false),
+  /** An admin suspension (not the shop's own pause). Non-null while the
+   * shop is suspended: it is hidden from discovery and search and cannot
+   * take new bookings. Clearing both puts the shop back into discovery
+   * with no re-approval. Existing bookings are never touched. */
+  suspendedAt: integer("suspended_at"),
+  suspensionReason: text("suspension_reason"),
+  /** Issue #128: notice text shown on public profile and booking page
+   * until `noticeEndDate`. Non-null means the notice is active. */
+  noticeText: text("notice_text").notNull().default(''),
+  /** Issue #128: end date (epoch seconds) after which the notice is no longer
+   * shown. Past this date the notice is cleared automatically. */
+  noticeEndDate: integer("notice_end_date"),
   /** Issue #145: optional/intake answers stored as JSON. Each entry has
    * `questionId`, `questionText`, `isOptional`, and `answer`. Null answer
    * means unanswered (only allowed when `isOptional` is true). */
@@ -198,7 +210,7 @@ export const providerClosedDates = sqliteTable(
  * until the event worker processes the booking's first event -- the row is
  * written before the chain call (AD-13's hold), so it exists before any
  * event about it can arrive. */
-export const ESCROW_STATES = ["locked", "released", "refunded"] as const;
+export const ESCROW_STATES = ["locked", "disputed", "released", "refunded"] as const;
 export type EscrowState = (typeof ESCROW_STATES)[number];
 
 export const BALANCE_STATES = ["unpaid", "paid_platform", "paid_cash"] as const;
@@ -287,6 +299,13 @@ export const bookings = sqliteTable("bookings", {
    /** UTC epoch seconds of the most recent user-requested reconcile attempt,
     * used to enforce the per-booking refresh interval across app instances. */
    escrowReconcileAttemptedAt: integer("escrow_reconcile_attempted_at"),
+  /**
+   * Issue #7: the SEP-38 quote id that was used to generate the local-currency
+   * deposit amount. Persisted at lock time so the booking retains its reference
+   * even if the quote later ages out or the deposit fails. The first id is kept
+   * on re-lock; persists even if deposit later fails.
+   */
+  anchorQuoteId: text("anchor_quote_id"),
   /**
    * Issue #6: the in-flight first-deploy claim's own token. `lockDeposit`
    * takes this claim with one conditioned `UPDATE` *before* it calls the
@@ -820,7 +839,7 @@ export const providerBreaks = sqliteTable(
   (table) => [unique().on(table.providerProfileId, table.weekday, table.startMinute)],
 );
 
-export const WEBAUTHN_CHALLENGE_KINDS = ["register", "login"] as const;
+export const WEBAUTHN_CHALLENGE_KINDS = ["register", "login", "assert"] as const;
 export type WebauthnChallengeKind = (typeof WEBAUTHN_CHALLENGE_KINDS)[number];
 
 /** A pending passkey ceremony's challenge: issued by the `/options` step,

@@ -600,6 +600,9 @@ export async function updateEscrowContractId(
    * deploy XDR, stored so `submitSignedTransaction` can match a signed
    * envelope's own computed hash against it before ever relaying it. */
   txHash?: string,
+  /** Issue #7: the SEP-38 quote id to persist on the booking. Null if not
+   * provided (keeps existing behavior for pre-7 bookings). */
+  anchorQuoteId?: string,
 ): Promise<void> {
   const result = await db
     .update(bookings)
@@ -607,6 +610,10 @@ export async function updateEscrowContractId(
       escrowContractId: contractId,
       escrowDeployXdr: unsignedXdr ?? null,
       escrowDeployTxHash: txHash ?? null,
+      // Issue #7: persist the SEP-38 quote id at lock time so the booking
+      // retains its reference even if the quote later ages out or the deposit
+      // fails.
+      anchorQuoteId: anchorQuoteId ?? null,
       // Issue #6: the deploy is no longer in flight -- this booking now has
       // a persisted contractId, so the claim taken for it is released in
       // this same atomic write (every later lock call returns from the
@@ -1157,7 +1164,6 @@ export async function markClientReminderShown(db: Db, bookingId: string, shownAt
 export async function markProviderReminderShown(db: Db, bookingId: string, shownAt: number): Promise<void> {
   await db.update(bookings).set({ providerReminderShownAt: shownAt }).where(eq(bookings.id, bookingId));
 }
-
 /** Issue #152: sets (or clears) the client's own silence of the reminder on
  * one booking. The shop's own reminder is a separate flag and is never
  * touched here. */
@@ -1197,7 +1203,9 @@ export function recordVerifiedSessionCountedSync(
     .run();
   return true;
 }
-
+/** The provider-cancellation sibling of
+ * {@link recordVerifiedSessionCountedSync}: increments
+ * `provider_profiles.provider_cancellation_count` at most once per booking. */
 /**
  * Marks a booking as arrived -- the provider's record that the client showed
  * up. Succeeds (returns `true`) only once: the first call for a booking with

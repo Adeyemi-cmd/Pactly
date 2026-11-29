@@ -166,6 +166,7 @@ import {
 import { config } from "./config.js";
 import { applyRateLimits, type RateLimitSettings } from "./http/rateLimit.js";
 import { DISPUTE_OUTCOMES, type DisputeOutcome, type DisputeReason } from "./db/schema.js";
+
 import {
   claimEscrowReconcileSync,
   getBookingById,
@@ -173,6 +174,7 @@ import {
   clearBookingNote,
   setLateNote,
 } from "./db/bookings.js";
+
 import {
   AmountOutOfRangeError,
   AnchorAuthError,
@@ -1461,7 +1463,11 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
       await getBookingForClient(db, bookingId, c.get("walletAddress"));
       const body = await c.req.json().catch(() => undefined);
       const rebuild = body?.rebuild === true;
-      const result = await lockDeposit(db, bookingId, escrowAdapter, { rebuild, usdcTrustline: usdcTrustlineDeps });
+      const anchorQuoteId =
+        typeof body?.anchorQuoteId === "string" || typeof body?.anchorQuoteId === "number"
+          ? String(body.anchorQuoteId)
+          : undefined;
+      const result = await lockDeposit(db, bookingId, escrowAdapter, { rebuild, anchorQuoteId, usdcTrustline: usdcTrustlineDeps });
       return c.json(result);
     } catch (error) {
       if (error instanceof BookingNotFoundError) {
