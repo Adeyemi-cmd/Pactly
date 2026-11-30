@@ -83,6 +83,33 @@ export interface ProviderProfile {
   reviews: ProviderReview[];
 }
 
+/** One client review, tied to the released booking it came from. */
+export interface ProviderReview {
+  id: string;
+  bookingId: string;
+  rating: number;
+  comment: string;
+  /** UTC epoch seconds. */
+  createdAt: number;
+}
+
+/** `GET/PUT/DELETE /me/provider/closed-dates` -- the shop's one-off
+ * closures, as `YYYY-MM-DD` UTC dates. */
+export interface ClosedDatesResponse {
+  closedDates: string[];
+}
+
+/** `PUT /me/provider/profile`'s editable copy -- the commercial terms and
+ * the approval flag are deliberately absent, so an edit cannot change what
+ * a client pays. */
+export interface ProviderProfileEditInput {
+  title: string;
+  bio: string;
+  languages: string[];
+  sessionLengthMinutes: number;
+  location: string;
+}
+
 export interface CategoriesResponse {
   categories: CategoryWithProviderCount[];
 }

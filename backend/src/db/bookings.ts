@@ -1132,6 +1132,20 @@ export async function setAnchorTrustlineTxHash(db: Db, bookingId: string, txHash
 }
 
 /**
+ * Marks a booking as arrived -- the provider's record that the client showed
+ * up. Succeeds (returns `true`) only once: the first call for a booking with
+ * no `arrivedAt` yet set. A second call returns `false` (keeps the first
+ * timestamp), and a call for a nonexistent booking also returns `false`.
+ */
+export async function markBookingArrived(db: Db, bookingId: string, arrivedAt: number): Promise<boolean> {
+  const result = await db
+    .update(bookings)
+    .set({ arrivedAt })
+    .where(and(eq(bookings.id, bookingId), isNull(bookings.arrivedAt)));
+  return result.changes > 0;
+}
+
+/**
  * Declines an unlocked hold: stamps `declined_at` and ends the hold at once
  * (`hold_expires_at` moves strictly before `now`), which frees the slot for
  * every availability and hold query. One conditional UPDATE, so a lock that
@@ -1202,22 +1216,6 @@ export function recordVerifiedSessionCountedSync(
     .where(eq(providerProfiles.id, providerProfileId))
     .run();
   return true;
-}
-/** The provider-cancellation sibling of
- * {@link recordVerifiedSessionCountedSync}: increments
- * `provider_profiles.provider_cancellation_count` at most once per booking. */
-/**
- * Marks a booking as arrived -- the provider's record that the client showed
- * up. Succeeds (returns `true`) only once: the first call for a booking with
- * no `arrivedAt` yet set. A second call returns `false` (keeps the first
- * timestamp), and a call for a nonexistent booking also returns `false`.
- */
-export async function markBookingArrived(db: Db, bookingId: string, arrivedAt: number): Promise<boolean> {
-  const result = await db
-    .update(bookings)
-    .set({ arrivedAt })
-    .where(and(eq(bookings.id, bookingId), isNull(bookings.arrivedAt)));
-  return result.changes > 0;
 }
 
 /** The provider-cancellation sibling of

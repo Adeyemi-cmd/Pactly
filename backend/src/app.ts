@@ -147,7 +147,12 @@ import { getProviderTrustlineStatus } from "./services/providerTrustline.js";
 import {
   BookingOutsideCancellationWindowError,
   InvalidCloseDateError,
+  InvalidClosedDateError,
+  ClosedDateBookingError,
   closeProviderDate,
+  closeDate,
+  reopenDate,
+  listClosedDatesForWallet,
   rescheduleLockedBooking,
 } from "./services/availability.js";
 import { EscrowApiError, EscrowConfigError, EscrowRequestError } from "./escrow/trustless-work/errors.js";
@@ -166,6 +171,7 @@ import {
 import { config } from "./config.js";
 import { applyRateLimits, type RateLimitSettings } from "./http/rateLimit.js";
 import { DISPUTE_OUTCOMES, type DisputeOutcome, type DisputeReason } from "./db/schema.js";
+import { listEscrowEventsForParties } from "./db/escrowEvents.js";
 
 import {
   claimEscrowReconcileSync,
@@ -1454,6 +1460,31 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+  /** A client releases their own still-unfunded hold. An expired hold and
+   * one that already reached escrow are distinct refusals, never a silent
+   * "ok" that would leave the client staring at a stale screen. */
+  app.delete("/bookings/:id/hold", requirePactlyAuth, async (c) => {
+    const bookingId = c.req.param("id");
+    if (!bookingId) {
+      return c.json({ code: "invalid_request", message: "booking id is required." }, 400);
+    }
+    try {
+      await cancelHold(db, bookingId, c.get("walletAddress"));
+      return c.json({ ok: true });
+    } catch (error) {
+      if (error instanceof BookingNotFoundError) {
+        return c.json({ code: "BOOKING_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof BookingHoldExpiredError) {
+        return c.json({ code: "HOLD_EXPIRED", message: error.message }, 409);
+      }
+      if (error instanceof BookingEscrowStateError) {
+        return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
   app.post("/bookings/:id/lock", requirePactlyAuth, async (c) => {
     const bookingId = c.req.param("id");
     if (!bookingId) {
@@ -2030,6 +2061,23 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   app.get("/me/bookings", requirePactlyAuth, async (c) => {
     const bookingsList = await listBookingsForClient(db, c.get("walletAddress"));
     return c.json({ bookings: bookingsList });
+  });
+
+  /** Issue #31: the signed-in wallet's own escrow timeline, newest first.
+   * Only bookings where the wallet is a client or the provider are read -- a
+   * stranger to a booking sees no events for it. */
+  app.get("/me/events", requirePactlyAuth, async (c) => {
+    const walletAddress = c.get("walletAddress");
+    const clientBookings = await listBookingsForClient(db, walletAddress);
+    let providerBookings: Array<{ id: string }> = [];
+    try {
+      providerBookings = await listBookingsForProvider(db, walletAddress);
+    } catch (error) {
+      if (!(error instanceof NotAProviderError)) throw error;
+    }
+    const bookingIds = [...new Set([...clientBookings, ...providerBookings].map((booking) => booking.id))];
+    const events = await listEscrowEventsForParties(db, walletAddress, bookingIds);
+    return c.json({ events });
   });
 
   /** Issue #67: the signed-in shop downloads its own bookings as CSV for a

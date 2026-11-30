@@ -1276,10 +1276,14 @@ export async function withdrawDispute(
     }
   }
   
+  // A locally recorded dispute is kept in `escrow_dispute_openings`; the
+  // booking row itself may still carry the legacy `"disputed"` marker.
+  // Widen only for this comparison so the typed schema union stays intact.
+  const storedEscrowState: string | null = booking.escrowState;
   // If the dispute is already resolved (escrowState is not "disputed"), reject withdrawal
-  if (booking.escrowState !== "disputed") {
+  if (storedEscrowState !== "disputed") {
     // If it's already locked (previously withdrawn), this is a safe no-op
-    if (booking.escrowState === "locked") {
+    if (storedEscrowState === "locked") {
       const opening = await getEscrowDisputeOpening(db, bookingId);
       return { bookingId, escrowState: "locked", withdrawnAt: opening?.withdrawnAt ?? null };
     }
@@ -2242,6 +2246,11 @@ export interface BookingView {
   /** Story 3.6 (review round): see {@link derivePendingAction}. */
   pendingAction: EscrowActionKind | null;
   holdExpiresAt: number | null;
+  /** Set only when the shop closed this date and released this unpaid hold
+   * early (`shop-closed-date`); `null` for a plain expiry or a locked
+   * booking. Drives the client's "the shop closed this date, no deposit was
+   * taken" copy. */
+  holdReleasedReason: BookingRow["holdReleaseReason"];
   /** UTC epoch seconds when the shop declined this hold, `null` otherwise. */
   declinedAt: number | null;
   contractId: string | null;
@@ -2293,11 +2302,6 @@ export interface BookingView {
    * shop and the client on the booking detail page, never on the public
    * profile or discovery). */
   note: string | null;
-  /** Set only when the shop closed this date and released this unpaid
-   * hold early (`shop-closed-date`); `null` for a plain expiry or a locked
-   * booking. Drives the client's "the shop closed this date, no deposit was
-   * taken" copy. */
-  holdReleasedReason: BookingRow["holdReleaseReason"];
   /** Issue #35: true when this read triggered showing a reminder (appointment
    * day-before notice). False when already shown or conditions not met. */
   reminderShown: boolean;
@@ -2454,6 +2458,7 @@ export async function getBookingView(
     lifecycle: { contractId: lifecycle.contractId, action: lifecycle.action, outcome: lifecycle.outcome },
     pendingAction: derivePendingAction(booking, lifecycle.action),
     holdExpiresAt: booking.holdExpiresAt,
+    holdReleasedReason: booking.holdReleaseReason,
     declinedAt: booking.declinedAt,
     contractId: booking.escrowContractId,
     deploySubmitted: booking.deploySubmittedAt !== null,
@@ -2476,7 +2481,6 @@ export async function getBookingView(
     intakeAnswers: parseIntakeAnswers(booking.intakeAnswers),
     anchorTransactionId: booking.anchorDepositId,
     note: booking.note,
-    holdReleasedReason: booking.holdReleaseReason,
     reminderShown,
     noFurtherReminder: isCancelled,
     clientReminderSilenced: Boolean(booking.clientReminderSilenced),
@@ -2877,6 +2881,7 @@ function toBookingListItemBase(
     declinedAt: booking.declinedAt,
     noFurtherReminder: isBookingCancelled(booking, lifecycle),
     clientReminderSilenced: Boolean(booking.clientReminderSilenced),
+    receivingAddress: null,
   };
 }
 

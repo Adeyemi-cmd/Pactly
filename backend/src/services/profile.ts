@@ -34,7 +34,7 @@ import {
   replaceFutureSlots,
   type AvailabilitySlotRow,
 } from "../db/availabilitySlots.js";
-import { type ReviewView } from "../db/reviews.js";
+import { listReviewsForProvider, toReviewView, type ReviewView } from "../db/reviews.js";
 import { getCategoryById, getCategoryBySlug, listCategories, listVisibleCategories, type CategoryRow } from "../db/categories.js";
 import type { Db } from "../db/client.js";
 import {
@@ -489,6 +489,13 @@ export interface ProviderProfileView {
    * verified-session line. An honest zero, never hidden. */
   providerCancellationCount: number;
   isApproved: boolean;
+  /** A suspended shop is never returned publicly (`getPublicProviderProfile`
+   * refuses it), but its own panel still reads the profile -- that is what
+   * shows the reason below. */
+  isSuspended: boolean;
+  /** The latest admin-stated reason, or `null` when the shop is not
+   * suspended. */
+  suspensionReason: string | null;
   /** Issue #62: the shop has paused new bookings. `slots` is empty while
    * this is `true` (existing bookings are unaffected), and the profile page
    * says so instead of offering a slot. */
@@ -496,10 +503,6 @@ export interface ProviderProfileView {
   /** Issues #64/#65: the shop's IANA timezone -- every slot label is
    * rendered in this zone, and weekday breaks are named in it. */
   timezone: string;
-  /** Issue #140: true when shop has been suspended by an administrator. */
-  isSuspended: boolean;
-  /** Issue #140: admin's reason for the suspension, if suspended. */
-  suspensionReason: string | null;
   /** UTC epoch seconds, ascending. */
   slots: number[];
   /** Issue #65: the shop's own weekly breaks -- present on the owner's own
@@ -551,8 +554,6 @@ export function buildProviderProfileView(
     verifiedSessionCount: profile.verifiedSessionCount,
     providerCancellationCount: profile.providerCancellationCount,
     isApproved: profile.isApproved,
-    bookingsPaused: profile.bookingsPaused,
-    timezone: profile.timezone,
     bookingsPaused: Boolean(profile.bookingsPaused),
     timezone: profile.timezone,
     isSuspended: profile.suspendedAt !== null,
