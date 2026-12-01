@@ -186,8 +186,9 @@ export async function listApprovedProviderProfilesForDiscover(
       minimumNoticeMinutes: providerProfiles.minimumNoticeMinutes,
       maxBookingDaysAhead: providerProfiles.maxBookingDaysAhead,
       bufferMinutes: providerProfiles.bufferMinutes,
-      minimumNoticeMinutes: providerProfiles.minimumNoticeMinutes,
       isApproved: providerProfiles.isApproved,
+      suspendedAt: providerProfiles.suspendedAt,
+      suspensionReason: providerProfiles.suspensionReason,
       bookingsPaused: providerProfiles.bookingsPaused,
       timezone: providerProfiles.timezone,
       verifiedSessionCount: providerProfiles.verifiedSessionCount,
@@ -208,6 +209,8 @@ export interface ProviderRulesValues {
   minimumNoticeMinutes?: number;
   maxBookingDaysAhead?: number | null;
   bufferMinutes: number;
+  /** Issue #151: reminder timing ("day-before" or "same-morning"). */
+  reminderTiming?: "day-before" | "same-morning";
 }
 
 /** `services/profile.ts`'s `updateProviderRules` write path -- the one
@@ -261,6 +264,48 @@ export function setProviderProfileApprovedSync(db: DbOrTx, id: string, isApprove
   }
 }
 
+/** Issue #62: the shop's own pause/resume of new bookings. Idempotent --
+ * pausing an already-paused shop simply writes `true` again. */
+export async function setProviderProfileBookingsPaused(db: Db, id: string, bookingsPaused: boolean): Promise<void> {
+  const result = await db.update(providerProfiles).set({ bookingsPaused }).where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+/** Issue #64: writes the shop's own IANA timezone. Only ever changes the
+ * label a slot is rendered with -- the stored `starts_at` instants are not
+ * touched. */
+export async function updateProviderProfileTimezone(db: Db, id: string, timezone: string): Promise<void> {
+  const result = await db.update(providerProfiles).set({ timezone }).where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+export interface ProviderProfileSuspension {
+  /** UTC epoch milliseconds, like every `createdAt` in the schema. */
+  suspendedAt: number;
+  reason: string;
+}
+
+export async function setProviderProfileSuspension(
+  db: Db,
+  id: string,
+  suspension: ProviderProfileSuspension | null,
+): Promise<void> {
+  const result = await db
+    .update(providerProfiles)
+    .set({
+      suspendedAt: suspension?.suspendedAt ?? null,
+      suspensionReason: suspension?.reason ?? null,
+    })
+    .where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
 /**
  * The approved-provider text-edit write path. Only the fields a shop is
  * allowed to change after approval are in this shape; `price_amount`,
@@ -275,6 +320,8 @@ export interface ProviderProfileTextValues {
   languages: string;
   sessionLengthMinutes: number;
   location: string;
+  noticeText?: string;
+  noticeEndDate?: number;
 }
 
 export async function updateProviderProfileText(db: Db, id: string, values: ProviderProfileTextValues): Promise<void> {
@@ -287,6 +334,8 @@ export async function updateProviderProfileText(db: Db, id: string, values: Prov
       languages: values.languages,
       sessionLengthMinutes: values.sessionLengthMinutes,
       location: values.location,
+      ...(values.noticeText !== undefined ? { noticeText: values.noticeText } : {}),
+      ...(values.noticeEndDate !== undefined ? { noticeEndDate: values.noticeEndDate } : {}),
     })
     .where(eq(providerProfiles.id, id));
   if (result.changes === 0) {
@@ -310,10 +359,23 @@ export async function updateProviderProfileRules(db: Db, id: string, values: Pro
   if (values.bufferMinutes !== undefined) {
     updateFields.bufferMinutes = values.bufferMinutes;
   }
+  if (values.reminderTiming !== undefined) {
+    updateFields.reminderTiming = values.reminderTiming;
+  }
   const result = await db
     .update(providerProfiles)
     .set(updateFields)
     .where(eq(providerProfiles.id, id));
+  if (result.changes === 0) {
+    throw new TypeError(`No provider profile exists with id "${id}"`);
+  }
+}
+
+/** Issues #146-#148: replaces the shop's intake questions (a JSON array of
+ * `{ id, label, required }`). Bookings already held keep their own copy of
+ * the questions they were asked -- this never rewrites them. */
+export async function setProviderProfileIntakeQuestions(db: Db, id: string, intakeQuestionsJson: string): Promise<void> {
+  const result = await db.update(providerProfiles).set({ intakeQuestions: intakeQuestionsJson }).where(eq(providerProfiles.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No provider profile exists with id "${id}"`);
   }

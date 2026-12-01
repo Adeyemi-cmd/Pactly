@@ -13,6 +13,18 @@ import {
   QuoteStaleError,
 } from "../anchor/errors.js";
 import { type AnchorFetchLike } from "../anchor/http.js";
+
+/** Compares two anchor amounts as 2-decimal money: `"1250.0"` and
+ * `"1250.00"` are the same price, `"1250.01"` is not. The anchor is free to
+ * trim trailing zeros, so a plain string compare would refuse a perfectly
+ * unchanged price. */
+function toTwoDecimalPlaces(amount: string): string {
+  const parsed = Number(amount);
+  if (!Number.isFinite(parsed)) {
+    return amount.trim();
+  }
+  return parsed.toFixed(2);
+}
 import {
   fetchSep6DepositLimits,
   fetchSep6Transaction,
@@ -29,7 +41,9 @@ import {
   isQuoteStale,
   type IndicativePrice,
 } from "../anchor/sep38.js";
+import { accountHasUsdcTrustline } from "../anchor/trustline.js";
 import { resolveUsdcAsset } from "../anchor/usdc.js";
+import { accountHasUsdcTrustline } from "../anchor/trustline.js";
 import {
   extendHoldExpiresAt,
   setAnchorDeposit,
@@ -57,6 +71,7 @@ import {
   XdrMismatchError,
   getBookingForClient,
 } from "./booking.js";
+import { accountHasUsdcTrustline } from "../anchor/trustline.js";
 
 export { BookingEscrowStateError, BookingHoldExpiredError, BookingNotFoundError, XdrMismatchError } from "./booking.js";
 
@@ -122,6 +137,10 @@ function fiatToMinor(decimal: string, decimals: number): bigint | undefined {
   const [whole = "0", fraction = ""] = decimal.trim().split(".");
   if (fraction.length > decimals) return undefined;
   return BigInt(whole) * (10n ** BigInt(decimals)) + BigInt(fraction.padEnd(decimals, "0"));
+}
+
+function toTwoDecimalPlaces(decimal: string): string {
+  return toConfiguredDecimalPlaces(decimal, 2);
 }
 
 function toConfiguredDecimalPlaces(decimal: string, decimals: number): string {
@@ -191,7 +210,7 @@ async function confirmedQuoteAmount(
   if (typeof quote.fiat?.amount !== "string" || quote.fiat.amount.trim() === "") {
     throw new QuoteStaleError("The confirmed price has no amount. Refresh it before continuing.");
   }
-  const confirmedAmount = toTwoDecimalPlaces(quote.fiat.amount);
+  const confirmedAmount = toConfiguredDecimalPlaces(quote.fiat.amount, 2);
 
   // Re-fetch rather than reading the short-lived price cache: the amount
   // submitted to the anchor must be checked against its current price, not
@@ -211,7 +230,7 @@ async function confirmedQuoteAmount(
       `Could not refresh the confirmed price before starting the deposit: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const serverAmount = toTwoDecimalPlaces(serverQuote.fiat.amount);
+  const serverAmount = toConfiguredDecimalPlaces(serverQuote.fiat.amount, 2);
   if (confirmedAmount !== serverAmount) {
     throw new QuoteMismatchError(
       "The confirmed price no longer matches the anchor's current price. Refresh it before continuing.",
@@ -341,7 +360,7 @@ async function persistOpened(
   nowMs: number,
   extraStatus?: string,
 ): Promise<void> {
-  await setAnchorDeposit(db, bookingId, {
+  const stored = await setAnchorDeposit(db, bookingId, {
     id: opened.id,
     status: extraStatus ?? "pending_user_transfer_start",
     moreInfoUrl: opened.moreInfoUrl,
@@ -350,6 +369,11 @@ async function persistOpened(
     amountIn: opened.amountIn ?? null,
     updatedAt: Math.floor(nowMs / 1000),
   });
+  if (!stored) {
+    // The booking's previous anchor deposit completed while this one was
+    // being opened: its id is kept, never replaced by this new attempt.
+    throw new BookingEscrowStateError("This booking's local-currency transfer already completed.");
+  }
 }
 
 async function openAgainstAnchor(
@@ -395,6 +419,19 @@ export async function openLocalDeposit(
     return retryFailedDeposit(db, booking, walletAddress, deps);
   }
 
+  return startAnchorDeposit(db, booking, walletAddress, deps, nowSeconds);
+}
+
+/** Opens a new anchor deposit for a held booking (or asks for the USDC
+ * trustline first). The new anchor transaction id replaces any previous,
+ * not-completed one on the booking. */
+async function startAnchorDeposit(
+  db: Db,
+  booking: BookingRow,
+  walletAddress: string,
+  deps: LocalDepositDeps,
+  nowSeconds: number,
+): Promise<OpenLocalDepositResult> {
   await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   await enforceLimits(booking.depositAmount, deps.fetchImpl, deps.now);
 
@@ -406,7 +443,7 @@ export async function openLocalDeposit(
       { sourceAddress: walletAddress, assetCode: usdc.code, assetIssuer: usdc.issuer },
       deps.buildTrustline ?? {},
     );
-    await setAnchorTrustlineTxHash(db, bookingId, built.txHash);
+    await setAnchorTrustlineTxHash(db, booking.id, built.txHash);
     return { needsTrustline: true, unsignedXdr: built.unsignedXdr };
   }
 
@@ -418,7 +455,10 @@ export async function openLocalDeposit(
     : undefined;
   return openAgainstAnchor(db, booking, walletAddress, deps, confirmedTryAmount);
 }
-/** Story #19: retry a failed anchor deposit without starting a new hold. */
+
+/** Story #19: retry a failed anchor deposit without starting a new hold.
+ * The failed deposit's id stays on the booking until the anchor hands back
+ * a new one, so support can still trace the failed attempt meanwhile. */
 export async function retryFailedDeposit(
   db: Db,
   booking: BookingRow,
@@ -427,25 +467,16 @@ export async function retryFailedDeposit(
 ): Promise<OpenLocalDepositResult> {
   const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   requireHoldNotExpired(booking, nowSeconds);
-  // Verify this is a failed deposit we can retry
+  if (booking.escrowState !== null) {
+    throw new BookingEscrowStateError("This booking's deposit is already locked.");
+  }
   if (!booking.anchorDepositId) {
     throw new BookingEscrowStateError("No anchor deposit found for this booking.");
   }
-  if (booking.anchorDepositStatus && mapSep6Status(booking.anchorDepositStatus) !== "failed") {
+  if (!booking.anchorDepositStatus || mapSep6Status(booking.anchorDepositStatus) !== "failed") {
     throw new BookingEscrowStateError("Deposit is not in a failed state and cannot be retried.");
   }
-  // Reset the anchor deposit status to allow a new attempt while reusing the hold
-  await setAnchorDeposit(db, booking.id, {
-    id: booking.anchorDepositId,
-    status: "pending_user_transfer_start",
-    moreInfoUrl: booking.anchorDepositMoreInfoUrl,
-    bankDetailsJson: booking.anchorDepositBankDetails,
-    expiresAt: booking.anchorDepositExpiresAt,
-    amountIn: booking.anchorDepositAmountIn,
-    updatedAt: nowSeconds,
-  });
-  // Re-attempt the deposit from the beginning
-  return openLocalDeposit(db, booking.id, walletAddress, deps);
+  return startAnchorDeposit(db, booking, walletAddress, deps, nowSeconds);
 }
 
 export async function submitLocalDepositTrustline(

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import {
@@ -11,9 +12,11 @@ import {
   openLocalDeposit,
   requestAnchorChallenge,
   rescheduleBooking,
+  reconcileBooking,
   simulateLocalDeposit,
   submitLocalDepositTrustline,
   submitSignedTransaction,
+  updateIntakeAnswers,
   useBooking,
   useHoldSlot,
   usePublicProviderProfile,
@@ -21,19 +24,23 @@ import {
   useTryRate,
 } from "../../api/hooks";
 import { ApiError } from "../../api/client";
-import type { HoldSlotResponse, LocalDepositView, QuoteResponse } from "../../api/types";
+import type { BookingView, HoldSlotResponse, LocalDepositView, QuoteResponse } from "../../api/types";
 import { DepositPill } from "../../components/DepositPill";
 import { EscrowConfirmation } from "../../components/EscrowConfirmation";
 import { EscrowLane } from "../../components/EscrowLane";
 import { LocalCurrencyPanel, localDepositErrorMessage } from "../../components/LocalCurrencyPanel";
 import { LockButton } from "../../components/LockButton";
+import { IntakeAnswersForm } from "../../components/IntakeAnswersForm";
+import { lockBlockedReason as describeLockBlock } from "../../lib/intakeAnswers";
 import { ProviderHeader } from "../../components/ProviderHeader";
 import { Seal } from "../../components/Seal";
 import { TryAmount, useFormatTry } from "../../components/TryAmount";
+import { WalletAddressConfirm } from "../../components/WalletAddressConfirm";
 import { ESCROW_UNAVAILABLE_CODE } from "../../lib/escrowConfirmation";
-import { formatFiatAmount } from "../../lib/money";
+import { formatFiatAmount, formatMoney } from "../../lib/money";
 import { providerPhotoSrc } from "../../lib/providerPhotos";
-import { formatSlotDay, formatSlotTime } from "../../lib/time";
+import { formatSlotDay, formatSlotTime, formatSlotWithZone } from "../../lib/time";
+import { signingAddressMismatch } from "../../lib/walletConfirmation";
 import { displayedQuoteIsStale, freshQuote, rememberQuote, type DisplayedQuote } from "../../lib/quoteFreshness";
 import { signInErrorMessage } from "../../components/SignInPanel";
 import {
@@ -91,6 +98,7 @@ const SESSION_FORMAT_LABEL: Record<string, string> = {
 };
 
 const RECONCILE_SLOW_AFTER_MS = 3 * 60 * 1000;
+const RECONCILE_STALE_AFTER_SECONDS = 5 * 60;
 
 function formatDeadline(epochSeconds: number): string {
   return `${formatSlotDay(epochSeconds)} · ${formatSlotTime(epochSeconds)}`;
@@ -123,10 +131,13 @@ export function BookingPage() {
   const [hold, setHold] = useState<HoldSlotResponse | undefined>();
   const [holdSecondsLeft, setHoldSecondsLeft] = useState<number | undefined>();
   const [holdEndedWhileIdle, setHoldEndedWhileIdle] = useState(false);
+  const [cancellingHold, setCancellingHold] = useState(false);
+  const [holdCancelled, setHoldCancelled] = useState(false);
   const [rescheduleBusy, setRescheduleBusy] = useState(false);
   const [rescheduleError, setRescheduleError] = useState<string | undefined>();
   const [rescheduleNotice, setRescheduleNotice] = useState<string | undefined>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const holdMutation = useHoldSlot();
 
@@ -140,14 +151,40 @@ export function BookingPage() {
   // 2026-09 pivot: the anchor bank transfer is the only way to pay the
   // deposit -- there is no payment-method choice any more, so the local
   // transfer state below is always the live path once a hold exists.
+  // Issue #145: intake answers for this booking
+  const [intakeAnswers, setIntakeAnswers] = useState<Record<string, string>>({});
+  const [intakeLoading, setIntakeLoading] = useState(false);
   const [localDeposit, setLocalDeposit] = useState<LocalDepositView | undefined>();
+  const [clientEmail, setClientEmail] = useState("");
   const [localBusy, setLocalBusy] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | undefined>();
+  const [chainRefreshBusy, setChainRefreshBusy] = useState(false);
+  const [chainRefreshError, setChainRefreshError] = useState<string | undefined>();
   const [lockWalletConfirm, setLockWalletConfirm] = useState<
     | { kind: "flow"; address: string; rebuild: boolean }
     | { kind: "retry"; address: string }
     | undefined
   >();
+
+  // Issue #5/#7: what `GET /bookings/:id` says about this booking the moment
+  // the hold comes back -- whether a deploy behind the stored contract id is
+  // already confirmed, and every contract id the booking has had. Read once,
+  // before the client taps anything, so the step offered is the one that is
+  // actually outstanding.
+  const [bookingFacts, setBookingFacts] = useState<BookingView | undefined>();
+
+  /** Optional contact email stored on the booking so the shop can open a
+   * mailto draft after release — Pactly never sends mail itself. */
+  const [clientEmail, setClientEmail] = useState("");
+
+  // The local-currency figure this screen is showing comes from a SEP-38
+  // quote. Remember *when we fetched it* so a tab left open cannot keep
+  // presenting an amount the anchor would no longer honour.
+  const [depositQuote, setDepositQuote] = useState<DisplayedQuote | undefined>();
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | undefined>();
+  const flowFatalErrorRef = useRef<HTMLParagraphElement | null>(null);
+  const quoteErrorRef = useRef<HTMLParagraphElement | null>(null);
 
   // Review follow-up: the flow's own "engine" state (which contractId is in
   // play, whether a deploy has actually been submitted) lives in a ref, not
@@ -183,6 +220,38 @@ export function BookingPage() {
   const booking = useBooking(hold?.bookingId, session, {
     enabled: Boolean(hold?.bookingId && session),
   });
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const interval = setInterval(() => setClockNowMs(Date.now()), 15_000);
+    return () => clearInterval(interval);
+  }, []);
+  const lastReconciledAt = booking.data?.lastReconciledAt;
+  const chainStatusStale = Boolean(booking.data?.contractId) && (
+    lastReconciledAt === null
+      || lastReconciledAt === undefined
+      || Math.floor(clockNowMs / 1000) - lastReconciledAt > RECONCILE_STALE_AFTER_SECONDS
+  );
+
+  // Issues #146-#148: the booking's own intake questions and the answers so
+  // far. Editable only while this is still a hold -- once a deploy is
+  // relayed or the deposit is locked, the server refuses an edit too.
+  const intakeAnswers = booking.data?.intakeAnswers ?? hold?.intakeAnswers ?? [];
+  const intakeEditable =
+    Boolean(hold) && !isLocked && booking.data?.escrowState == null && !booking.data?.deploySubmitted;
+  const lockBlockedReason = intakeEditable ? describeLockBlock(intakeAnswers) : undefined;
+
+  async function saveIntakeAnswers(answers: Record<string, string>): Promise<void> {
+    if (!hold || !session) return;
+    try {
+      await updateIntakeAnswers(hold.bookingId, answers, session);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        handleUnauthorized();
+      }
+      throw error;
+    }
+    await booking.refetch();
+  }
 
   const prefersReducedMotion = useMemo(
     () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
@@ -403,6 +472,28 @@ export function BookingPage() {
       });
   }
 
+  async function refreshChainState(): Promise<void> {
+    if (!hold || !session || !booking.data?.contractId || chainRefreshBusy) return;
+    setChainRefreshBusy(true);
+    setChainRefreshError(undefined);
+    try {
+      const refreshed = await reconcileBooking(hold.bookingId, session);
+      queryClient.setQueryData(["bookings", hold.bookingId], refreshed);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setChainRefreshError(
+        error instanceof ApiError && error.code === "RECONCILE_RATE_LIMITED"
+          ? error.message
+          : "The chain check failed. The last known status is unchanged.",
+      );
+    } finally {
+      setChainRefreshBusy(false);
+    }
+  }
+
   async function ensureSessionAndHold() {
     setHoldError(undefined);
     setHoldEndedWhileIdle(false);
@@ -538,6 +629,14 @@ export function BookingPage() {
       handleUnauthorized();
       return;
     }
+    // Issue #148: a required intake answer is blank. Nothing was built and
+    // the hold is still there -- the client answers and locks again.
+    if (error instanceof ApiError && error.code === "INTAKE_INCOMPLETE") {
+      setPhase("idle");
+      setFlowNotice(error.message);
+      void booking.refetch();
+      return;
+    }
     // Issue #6: this booking's first deploy is already running on another
     // request -- that one wins, nothing was deployed here, and the client
     // waiting a moment is the whole answer. Not a failure to warn about.
@@ -612,7 +711,8 @@ export function BookingPage() {
     try {
       if (!engineRef.current.deploySubmittedAtMs) {
         setPhase("building-deploy");
-        const lockResult = await lockDeposit(hold.bookingId, session, options.rebuild ?? false);
+        const anchorQuoteId = depositQuote?.quote.quotedAt;
+        const lockResult = await lockDeposit(hold.bookingId, session, options.rebuild ?? false, anchorQuoteId);
         engineRef.current.contractId = lockResult.contractId;
         // Nothing is signed until the client has seen which escrow it is.
         setEscrowConfirmation(
@@ -913,6 +1013,41 @@ export function BookingPage() {
     }
   }
 
+  /** Story #19: retry a failed local-currency transfer against the *same*
+   * hold/booking, never opening a new one or asking for bank details twice. */
+  async function retryFailedDeposit(): Promise<void> {
+    if (!hold || !session || !localDeposit) return;
+    setLocalBusy(true);
+    setLocalNotice(undefined);
+    try {
+      const result = await fetch(`/api/bookings/${hold.bookingId}/deposit/local/retry`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.token}`,
+        },
+      }).catch(() => {
+        setLocalNotice("Connection error. Try again.");
+      });
+      if (result?.ok) {
+        const data = await result.json() as LocalDepositView;
+        setLocalDeposit(data);
+        if (data.holdExpiresAt) {
+          setHold((current) => (current ? { ...current, holdExpiresAt: data.holdExpiresAt ?? current.holdExpiresAt } : current));
+        }
+      }
+    } catch (error) {
+      const message = localDepositErrorMessage(error);
+      if (message === "unauthorized") {
+        handleUnauthorized();
+        return;
+      }
+      setLocalNotice(message);
+    } finally {
+      setLocalBusy(false);
+    }
+  }
+
   async function handleReschedule(newStartsAt: number): Promise<void> {
     if (!hold || !session) return;
     setRescheduleBusy(true);
@@ -958,6 +1093,9 @@ export function BookingPage() {
   const localReceived = localDeposit?.status === "received";
   // "Lock with Pactly" only ever appears once the bank transfer is in.
   const showLock = Boolean(hold) && localReceived;
+  // Once the bank transfer is moving or in, the hold is no longer the
+  // client's to give back from this screen.
+  const canCancelHold = phase === "idle" && !localReceived && localDeposit?.status !== "paying";
   const insideFreeWindow = booking.data !== undefined && Math.floor(Date.now() / 1000) < booking.data.cancelDeadline;
   const rescheduleOptions = profile?.slots.filter((startsAt) => startsAt !== slotStartsAt).slice(0, 6) ?? [];
 
@@ -1045,13 +1183,13 @@ export function BookingPage() {
             <div className="booking-summary__row">
               <span>Price</span>
               <strong>
-                <TryAmount amount={hold?.price.amount ?? profile.price.amount} />
+                <TryAmount amount={hold?.price.amount ?? profile.price.amount} currency={depositQuote?.quote.fiat.currency} />
               </strong>
             </div>
             <div className="booking-summary__row">
               <span>Deposit, locked now</span>
               <strong>
-                <TryAmount amount={depositAmount} />
+                <TryAmount amount={depositAmount} currency={depositQuote?.quote.fiat.currency} />
               </strong>
             </div>
             {depositQuote && (
@@ -1072,7 +1210,7 @@ export function BookingPage() {
               <div className="booking-summary__row">
                 <span>Balance, due before the session</span>
                 <strong>
-                  <TryAmount amount={balanceAmount} />
+                  <TryAmount amount={balanceAmount} currency={depositQuote?.quote.fiat.currency} />
                 </strong>
               </div>
             )}
@@ -1080,7 +1218,29 @@ export function BookingPage() {
               <span>Free cancellation until</span>
               <strong>{freeCancellationEnded ? "already passed" : formatDeadline(cancelDeadline)}</strong>
             </div>
+            {hold && !isLocked && (
+              <div className="booking-summary__row">
+                <span>Dispute note</span>
+                <textarea
+                  className="textarea"
+                  placeholder="Add a note about this dispute (max 500 chars, spaces trimmed)"
+                  value={disputeNote}
+                  onChange={(e) => setDisputeNote(e.target.value)}
+                  maxLength={500}
+                  disabled={lockInFlight}
+                />
+                <span className="char-counter">{disputeNoteLength}/500</span>
+              </div>
+            )}
           </div>
+
+          {hold && (
+            <IntakeAnswersForm
+              answers={intakeAnswers}
+              editable={intakeEditable}
+              onSave={saveIntakeAnswers}
+            />
+          )}
 
           <div className="booking-summary-note">
             <b>YOUR PROTECTION</b>
@@ -1143,11 +1303,46 @@ export function BookingPage() {
                   onChange={(event) => setClientEmail(event.target.value)}
                 />
               </div>
+              <div className="field" style={{ marginTop: "var(--space-4)" }}>
+                <label htmlFor="booking-client-email">Client email (optional)</label>
+                <input
+                  id="booking-client-email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  value={clientEmail}
+                  onChange={(event) => setClientEmail(event.target.value)}
+                />
+              </div>
+              <div className="field" style={{ marginTop: "var(--space-4)" }}>
+                <label htmlFor="booking-intake-questions">Intake questions</label>
+                {profile.intakeQuestions && profile.intakeQuestions.length > 0 ? (
+                  <div>
+                    {profile.intakeQuestions.map((question, i) => (
+                      <div key={question.id} style={{ marginBottom: "var(--space-2)", display: "flex", alignItems: "center" }}>
+                        <span style={{ width: "120px" }}>{question.text}</span>
+                        <input
+                          type="text"
+                          value={intakeAnswers[question.id] || ""}
+                          onChange={(event) => setIntakeAnswers({...intakeAnswers, [question.id]: event.target.value})}
+                          disabled={question.isRequired}
+                          style={{ marginLeft: "var(--space-2)", flex: 1 }}
+                        />
+                        {question.isRequired && !intakeAnswers[question.id] && (
+                          <span style={{ color: "var(--error)", fontSize: "var(--text-12)" }}>* Required</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p>No intake questions for this provider.</p>
+                )}
+              </div>
               <button type="button" className="button-primary" onClick={ensureSessionAndHold} disabled={connecting || holdMutation.isPending} aria-label={session ? "Hold this slot" : "Sign in and hold this slot"}>
                 {connecting ? "Signing you in…" : holdMutation.isPending ? "Holding your slot…" : session ? "Hold this slot" : "Sign in and hold this slot"}
               </button>
             </div>
-          )}
+            )}
 
           {hold && !isLocked && (
             <div className="booking-pay">
@@ -1191,7 +1386,9 @@ export function BookingPage() {
                       <LockButton
                         waitingOn={waitingOn}
                         actionLabel={actionLabel}
+                        depositAmount={hold?.deposit.amount}
                         disabled={lockInFlight}
+                        blockedReason={lockBlockedReason}
                         onClick={() => void runLockFlow()}
                         onOpenWalletAgain={() => void retryPendingSignature()}
                       />
@@ -1213,6 +1410,13 @@ export function BookingPage() {
           )}
         </section>
 
+        {booking.data?.anchorTransactionId && (
+          <p className="escrow-lane__notice" style={{ overflowWrap: "anywhere" }}>
+            Bank transfer reference:{" "}
+            <span className="tabular-nums" style={{ userSelect: "all" }}>{booking.data.anchorTransactionId}</span>
+          </p>
+        )}
+
         <EscrowLane
           depositAmount={depositAmount}
           holdCountdownLabel={hold && !isLocked ? formatCountdown(holdSecondsLeft) : undefined}
@@ -1222,6 +1426,28 @@ export function BookingPage() {
           stateDetail={escrowStateDetail(phase)}
           contractHistory={depositFacts?.contractHistory}
         >
+          {chainStatusStale && booking.data && (
+            <div className="escrow-lane__notice" role="status">
+              <p>
+                {lastReconciledAt == null
+                  ? "The chain status has not been checked yet."
+                  : `Status last checked ${new Date(lastReconciledAt * 1000).toLocaleString()}.`}
+              </p>
+              <button
+                type="button"
+                className="button-ghost"
+                onClick={() => void refreshChainState()}
+                disabled={chainRefreshBusy}
+              >
+                {chainRefreshBusy ? "Checking chain…" : "Refresh status"}
+              </button>
+              {chainRefreshError && (
+                <p className="escrow-lane__notice--alert" role="alert">
+                  {chainRefreshError}
+                </p>
+              )}
+            </div>
+          )}
           {showLock && !isLocked && phase === "confirming-escrow" && escrowConfirmation && (
             <EscrowConfirmation
               contractId={escrowConfirmation.contractId}
@@ -1239,7 +1465,9 @@ export function BookingPage() {
                 <LockButton
                   waitingOn={waitingOn}
                   actionLabel={actionLabel}
+                  depositAmount={hold?.deposit.amount}
                   disabled={lockInFlight}
+                  blockedReason={lockBlockedReason}
                   onClick={() => void runLockFlow()}
                   onOpenWalletAgain={() => void retryPendingSignature()}
                 />
@@ -1256,7 +1484,7 @@ export function BookingPage() {
               )}
               {escrowUnavailable && <EscrowConfirmation unavailableMessage={flowFatalError} />}
               {flowFatalError && !escrowUnavailable && (
-                <p className="escrow-lane__notice escrow-lane__notice--alert" role="alert">
+                <p ref={flowFatalErrorRef} className="escrow-lane__notice escrow-lane__notice--alert" role="alert" tabIndex={-1}>
                   {flowFatalError}
                 </p>
               )}
@@ -1382,3 +1610,51 @@ function escrowStateLabel(phase: DisplayPhase): string {
 function escrowStateDetail(phase: DisplayPhase): string | undefined {
   return phase === "deployed" ? "Your deposit is not in it yet." : undefined;
 }
+
+/** Issue #133: set the browser title to include the shop name and booking status */
+useEffect(() => {
+  const shopName = hold?.provider.displayName ?? profile.displayName ?? "Pactly";
+  let statusWord = "";
+  switch (phase) {
+    case "idle":
+      statusWord = "Hold the slot";
+      break;
+    case "building-deploy":
+      statusWord = "Building deploy";
+      break;
+    case "confirming-escrow":
+      statusWord = "Awaiting confirmation";
+      break;
+    case "awaiting-deploy-signature":
+      statusWord = "Create your escrow";
+      break;
+    case "submitting-deploy":
+      statusWord = "Deploying";
+      break;
+    case "deploy-failed":
+      statusWord = "Deploy failed";
+      break;
+    case "deployed":
+      statusWord = "Deployed";
+      break;
+    case "building-fund":
+      statusWord = "Building fund";
+      break;
+    case "awaiting-fund-signature":
+      statusWord = "Lock your deposit";
+      break;
+    case "submitting-fund":
+      statusWord = "Funding";
+      break;
+    case "reconciling":
+      statusWord = "Reconciling";
+      break;
+    default:
+      statusWord = "Pactly";
+  }
+  if (hold) {
+    document.title = `${shopName} - ${statusWord}`;
+  } else {
+    document.title = "Pactly";
+  }
+}, [hold, phase, shopName]);
