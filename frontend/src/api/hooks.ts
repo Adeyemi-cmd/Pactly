@@ -3,7 +3,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiGet, apiPost, apiPut, ApiError, apiDelete } from "./client";
-import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "./client";
 import type {
   ActionResponse,
   AdminDisputesResponse,
@@ -164,6 +163,20 @@ export function useOwnProviderProfile(session: Session | undefined) {
     queryFn: () => apiGet<ProviderProfile>("/me/provider", session?.token),
     enabled: Boolean(session),
     retry: false,
+  });
+}
+
+export function useUpdateProviderProfile(session: Session | undefined) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ProviderProfileEditInput) =>
+      apiPut<ProviderProfile>("/me/provider/profile", input, session?.token),
+    onSuccess: (profile) => {
+      queryClient.setQueryData(OWN_PROVIDER_KEY(session?.walletAddress), profile);
+      queryClient.setQueryData(["providers", profile.id], profile);
+      void queryClient.invalidateQueries({ queryKey: ["providers"] });
+      void queryClient.invalidateQueries({ queryKey: ["saved-shops"] });
+    },
   });
 }
 
@@ -781,6 +794,8 @@ export function useSavedShops(session: Session | undefined) {
     enabled: Boolean(session),
     retry: false,
   });
+}
+
 // Shop reports: clients report a shop to admins.
 // ---------------------------------------------------------------------------
 

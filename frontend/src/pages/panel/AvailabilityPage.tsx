@@ -9,6 +9,7 @@ import {
   closeProviderDate,
   useOwnProviderProfile,
   useTryRate,
+  useUpdateProviderProfile,
   useUpdateProviderAvailability,
   useUpdateProviderRules,
 } from "../../api/hooks";
@@ -176,6 +177,12 @@ export function AvailabilityPage() {
   const [closeBusy, setCloseBusy] = useState(false);
   const [closeResult, setCloseResult] = useState<Awaited<ReturnType<typeof closeProviderDate>> | undefined>();
   const [closeError, setCloseError] = useState<string | undefined>();
+  const [editDisplayName, setEditDisplayName] = useState("");
+  const [editTitle, setEditTitle] = useState("");
+  const [editBio, setEditBio] = useState("");
+  const [editLanguages, setEditLanguages] = useState("");
+  const [editSessionLength, setEditSessionLength] = useState("");
+  const [editLocation, setEditLocation] = useState("");
 
   // Seeds local form state only the first time a profile loads, or when it
   // switches to a *different* profile (a new sign-in) -- never on every
@@ -199,6 +206,7 @@ export function AvailabilityPage() {
           : String(profileQuery.data.maxBookingDaysAhead),
       );
       setSelectedSlots(new Set(profileQuery.data.slots));
+      setEditDisplayName(profileQuery.data.displayName);
       setEditTitle(profileQuery.data.title);
       setEditBio(profileQuery.data.bio ?? "");
       setEditLanguages((profileQuery.data.languages ?? []).join(", "));
@@ -249,6 +257,13 @@ export function AvailabilityPage() {
     updateRules.error instanceof ApiError ? (updateRules.error.details as Record<string, string> | undefined) : undefined;
   const rulesHasFieldError = Boolean(rulesErrorDetails && Object.keys(rulesErrorDetails).length > 0);
   const rulesGenericError = updateRules.error && !rulesHasFieldError ? saveErrorMessage(updateRules.error) : undefined;
+  const profileErrorDetails =
+    updateProfile.error instanceof ApiError
+      ? (updateProfile.error.details as Record<string, string> | undefined)
+      : undefined;
+  const profileHasFieldError = Boolean(profileErrorDetails && Object.keys(profileErrorDetails).length > 0);
+  const profileGenericError =
+    updateProfile.error && !profileHasFieldError ? saveErrorMessage(updateProfile.error) : undefined;
 
   async function handleSaveRules(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -277,6 +292,28 @@ export function AvailabilityPage() {
     } catch {
       // Surfaced through `updateRules.error`/`rulesErrorDetails`/
       // `rulesGenericError` below -- nothing further to do here.
+    }
+  }
+
+  async function handleSaveProfile(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    try {
+      const saved = await updateProfile.mutateAsync({
+        displayName: editDisplayName.trim(),
+        title: editTitle,
+        bio: editBio,
+        languages: editLanguages.split(",").map((language) => language.trim()).filter(Boolean),
+        sessionLengthMinutes: Number(editSessionLength),
+        location: editLocation,
+      });
+      setEditDisplayName(saved.displayName);
+      setEditTitle(saved.title);
+      setEditBio(saved.bio);
+      setEditLanguages(saved.languages.join(", "));
+      setEditSessionLength(String(saved.sessionLengthMinutes));
+      setEditLocation(saved.location);
+    } catch {
+      // The form renders field-level and generic errors from the mutation.
     }
   }
 
@@ -460,6 +497,7 @@ export function AvailabilityPage() {
   if (!profile) {
     return null;
   }
+  const profileNotApproved = !profile.isApproved;
 
   return (
     <div className="page">
@@ -502,8 +540,8 @@ export function AvailabilityPage() {
       <section className="card" style={{ marginBottom: "var(--space-6)" }}>
         <h2 style={{ fontSize: "var(--text-18)", marginTop: 0 }}>Your shop's copy</h2>
         <p>
-          Title, description, languages, session length and location are yours to edit. Price, deposit rate and category
-          stay as they were approved.
+          Shop name, title, description, languages, session length and location are yours to edit. Price, deposit rate
+          and category stay as they were approved.
         </p>
         {profileNotApproved && (
           <div className="banner banner--alert" role="alert" style={{ marginBottom: "var(--space-4)" }}>
@@ -515,14 +553,42 @@ export function AvailabilityPage() {
             {Object.values(profileErrorDetails).join(" ")}
           </div>
         )}
+        {profileGenericError && (
+          <div className="banner banner--alert" role="alert" style={{ marginBottom: "var(--space-4)" }}>
+            {profileGenericError}
+          </div>
+        )}
         <form onSubmit={handleSaveProfile}>
           <div className="field">
+            <label htmlFor="profile-display-name">Shop name</label>
+            <input
+              id="profile-display-name"
+              value={editDisplayName}
+              onChange={(event) => setEditDisplayName(event.target.value)}
+              minLength={2}
+              maxLength={80}
+              required
+              disabled={!profile.isApproved}
+            />
+          </div>
+          <div className="field">
             <label htmlFor="profile-title">Title</label>
-            <input id="profile-title" value={editTitle} onChange={(event) => setEditTitle(event.target.value)} />
+            <input
+              id="profile-title"
+              value={editTitle}
+              onChange={(event) => setEditTitle(event.target.value)}
+              disabled={!profile.isApproved}
+            />
           </div>
           <div className="field">
             <label htmlFor="profile-bio">Description</label>
-            <textarea id="profile-bio" rows={4} value={editBio} onChange={(event) => setEditBio(event.target.value)} />
+            <textarea
+              id="profile-bio"
+              rows={4}
+              value={editBio}
+              onChange={(event) => setEditBio(event.target.value)}
+              disabled={!profile.isApproved}
+            />
           </div>
           <div className="field">
             <label htmlFor="profile-languages">Languages (comma separated)</label>
@@ -530,6 +596,7 @@ export function AvailabilityPage() {
               id="profile-languages"
               value={editLanguages}
               onChange={(event) => setEditLanguages(event.target.value)}
+              disabled={!profile.isApproved}
             />
           </div>
           <div className="field">
@@ -539,13 +606,19 @@ export function AvailabilityPage() {
               inputMode="numeric"
               value={editSessionLength}
               onChange={(event) => setEditSessionLength(event.target.value)}
+              disabled={!profile.isApproved}
             />
           </div>
           <div className="field">
             <label htmlFor="profile-location">How to find the shop</label>
-            <input id="profile-location" value={editLocation} onChange={(event) => setEditLocation(event.target.value)} />
+            <input
+              id="profile-location"
+              value={editLocation}
+              onChange={(event) => setEditLocation(event.target.value)}
+              disabled={!profile.isApproved}
+            />
           </div>
-          <button type="submit" className="button-primary" disabled={updateProfile.isPending}>
+          <button type="submit" className="button-primary" disabled={!profile.isApproved || updateProfile.isPending}>
             {updateProfile.isPending ? "Saving…" : "Save profile"}
           </button>
         </form>

@@ -73,6 +73,15 @@ export interface ProviderProfile {
   breaks?: ProviderBreak[];
 }
 
+export interface ProviderProfileEditInput {
+  displayName: string;
+  title: string;
+  bio: string;
+  languages: string[];
+  sessionLengthMinutes: number;
+  location: string;
+}
+
 export interface CategoriesResponse {
   categories: CategoryWithProviderCount[];
 }

@@ -852,6 +852,38 @@ export function createApp(db: Db, options: CreateAppOptions = {}): App {
     }
   });
 
+  app.put("/me/provider/profile", requirePactlyAuth, async (c) => {
+    const body = await c.req.json().catch(() => undefined);
+    try {
+      const profile = await updateProviderProfile(db, c.get("walletAddress"), {
+        displayName:
+          body?.displayName === undefined
+            ? undefined
+            : typeof body.displayName === "string"
+              ? body.displayName
+              : "",
+        title: typeof body?.title === "string" ? body.title : "",
+        bio: typeof body?.bio === "string" ? body.bio : "",
+        languages: Array.isArray(body?.languages) ? body.languages : [],
+        sessionLengthMinutes:
+          typeof body?.sessionLengthMinutes === "number" ? body.sessionLengthMinutes : Number.NaN,
+        location: typeof body?.location === "string" ? body.location : "",
+      });
+      return c.json(profile);
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      if (error instanceof ProviderNotApprovedError) {
+        return c.json({ code: "NOT_APPROVED", message: error.message }, 403);
+      }
+      if (error instanceof InvalidProviderProfileError) {
+        return c.json({ code: "INVALID_PROFILE", message: error.message, details: error.details }, 400);
+      }
+      throw error;
+    }
+  });
+
   app.put("/me/provider/rules", requirePactlyAuth, async (c) => {
     const body = await c.req.json().catch(() => undefined);
     try {
@@ -2385,12 +2417,37 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
       }
       if (error instanceof BookingEscrowStateError) {
         return c.json({ code: "BOOKING_STATE", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
   // ---------------------------------------------------------------------
   // Saved shops: a client's personal list of shops they want to book again.
   // ---------------------------------------------------------------------
 
   /** A signed-in client saves an approved shop. Idempotent. */
   app.post("/providers/:id/save", requirePactlyAuth, async (c) => {
+    const providerProfileId = c.req.param("id");
+    if (!providerProfileId) {
+      return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
+    }
+
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const result = await saveShop(db, c.get("walletAddress"), providerProfileId, now);
+      return c.json(result, 201);
+    } catch (error) {
+      if (error instanceof SavedShopNotFoundError) {
+        return c.json({ code: "SHOP_NOT_FOUND", message: error.message }, 404);
+      }
+      if (error instanceof ShopNotApprovedError) {
+        return c.json({ code: "SHOP_NOT_APPROVED", message: error.message }, 409);
+      }
+      throw error;
+    }
+  });
+
   // Story 5.8: admin category management. Any admin wallet may create a
   // category or hide/show an existing one.
   // ---------------------------------------------------------------------
@@ -2450,19 +2507,6 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
     if (!providerProfileId) {
       return c.json({ code: "invalid_request", message: "provider id is required." }, 400);
     }
-
-    try {
-      const now = Math.floor(Date.now() / 1000);
-      const result = await saveShop(db, c.get("walletAddress"), providerProfileId, now);
-      return c.json(result, 201);
-    } catch (error) {
-      if (error instanceof SavedShopNotFoundError) {
-        return c.json({ code: "SHOP_NOT_FOUND", message: error.message }, 404);
-      }
-      if (error instanceof ShopNotApprovedError) {
-        return c.json({ code: "SHOP_NOT_APPROVED", message: error.message }, 409);
-      }
-    }
     const body = await c.req.json().catch(() => undefined);
     const reason = typeof body?.reason === "string" ? body.reason : "";
     
@@ -2518,6 +2562,8 @@ app.get("/bookings/:id/ics", requirePactlyAuth, async (c) => {
   app.get("/me/saved-shops", requirePactlyAuth, async (c) => {
     const shops = await getSavedShopsForClient(db, c.get("walletAddress"));
     return c.json({ shops });
+  });
+
   /** Admins list all shop reports, newest first. */
   app.get("/admin/shop-reports", requirePactlyAuth, requireAdmin, async (c) => {
     const reports = await getShopReportsForAdmin(db);

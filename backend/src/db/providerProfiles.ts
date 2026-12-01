@@ -269,6 +269,7 @@ export function setProviderProfileApprovedSync(db: DbOrTx, id: string, isApprove
  * editing its profile copy.
  */
 export interface ProviderProfileTextValues {
+  displayName?: string;
   title: string;
   bio: string;
   languages: string;
@@ -280,6 +281,7 @@ export async function updateProviderProfileText(db: Db, id: string, values: Prov
   const result = await db
     .update(providerProfiles)
     .set({
+      ...(values.displayName !== undefined ? { displayName: values.displayName } : {}),
       title: values.title,
       bio: values.bio,
       languages: values.languages,
